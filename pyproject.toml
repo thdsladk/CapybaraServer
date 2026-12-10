@@ -7,7 +7,9 @@ authors = [
     { name = "SJW", email = "44721506+thdsladk@users.noreply.github.com" }
 ]
 requires-python = ">=3.15"
-dependencies = []
+dependencies = [
+    "fastapi[standard]>=0.166.0",
+]
 
 [project.scripts]
 capybaraserver = "capybaraserver:main"
