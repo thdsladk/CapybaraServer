@@ -8,6 +8,7 @@ authors = [
 ]
 requires-python = ">=3.15"
 dependencies = [
+    "eq>=0.0.10",
     "fastapi[standard]>=0.166.0",
     "pydantic-settings>=2.16.4",
     "supabase>=2.34.2",

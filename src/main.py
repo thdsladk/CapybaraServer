@@ -11,6 +11,7 @@ import csv
 import secrets
 from pathlib import Path
 
+import eq
 import supabase
 import uvicorn
 from fastapi import FastAPI, HTTPException, Depends
@@ -23,10 +24,6 @@ from supabase_auth.errors import AuthApiError
 # 폴더 위치: 실행 위치와 상관없이 이 파일 기준(프로젝트 루트)으로 찾는다
 BASE_DIR = Path(__file__).resolve().parents[1]
 TABLE_DIR = BASE_DIR / "tables"
-
-
-# 데이터들
-players = {}
 
 
 # HTTP(S) Request에서 헤더에 있는 "Bearer"를 의미
@@ -62,11 +59,27 @@ tokens = {}
 # Bearer 토큰을 검사해서 누구 이메일인지 알아내는 함수
 def get_current_user(credentials =Depends(bearer_scheme)):
     # 요청 헤더에 토큰이 없거나.. 우리가 준 토큰이 아니라면 401 에러
-    if credentials is None or credentials.credentials not in tokens:
+    if credentials is None :
         raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
 
-    # 있다면? 누구 이메일인지 반환
-    return {"email": tokens[credentials.credentials]}
+    # 수파베이스 연결
+    client = make_supabase_client()
+
+    # 클라이언트가 넘겨준 Bearer 토큰을 통해 수파베이스에게 누구인지 물어본다.
+    try:
+        result = client.auth.get_user(credentials.credentials)
+    except AuthApiError as error:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
+
+    # 있다면? 누구인지와, DB에 그 사람으로 요청할 때 쓸 토큰을 함께 반환
+    return {"user_id" : result.user.id, "token": credentials.credentials}
+
+
+# 로그인한 사용자의 토큰을 실은 수파베이스 연결. DB가 이 요청을 그 사용자(authenticated)로 보고 RLS 정책을 적용한다.
+def make_user_supabase_client(token: str):
+    client = make_supabase_client()
+    client.postgrest.auth(token)
+    return client
 
 
 
@@ -82,12 +95,33 @@ class AccountRequest(BaseModel):
 
 @app.get("/player")
 def get_player(user=Depends(get_current_user)):
-    return players.get(user["email"],{})
+    # 로그인한 사용자로 수파베이스 연결
+    client = make_user_supabase_client(user["token"])
+
+    result = (client.table("player_data")               # 해당 테이블에서
+    .select("data")                                     # 해당 컬럼의 데이터를 선택
+    .eq("user_id",user["user_id"])              # UserId가 같은 것들만
+    .execute())
+
+    if not result.data:
+        return {}
+
+    return result.data[0]["data"]
 
 
 @app.post("/player")
 def save_player(player_data : dict,user=Depends(get_current_user)):
-    players[user["email"]] = player_data
+    # 로그인한 사용자로 수파베이스 연결
+    client = make_user_supabase_client(user["token"])
+
+    # upsert vs update와의 차이점은 : 넘겨주지 않은 데이터는 null이 아니라 기존것을 쓴다.
+    client.table("player_data").upsert({
+        "user_id": user["user_id"],
+        "data": player_data,
+    },
+        on_conflict="user_id"
+    ).execute()
+
     return player_data
 
 
@@ -97,7 +131,7 @@ def register(body:AccountRequest):
     client = make_supabase_client()
 
     try:
-        result = client.auth.signup({
+        result = client.auth.sign_up({
             "email": body.email,
             "password": body.password,
         })
@@ -105,7 +139,12 @@ def register(body:AccountRequest):
         # 중복된 계정이면 에러코드 400과 이유를 반환.
         if error.code == "user_already_exists":
             raise HTTPException(status_code = 400, detail = "이미 가입한 이메일입니다.")
-        raise
+        # 그 외 수파베이스 오류(비밀번호 규칙 위반 등)는 이유를 그대로 400으로 알려 준다
+        raise HTTPException(status_code=400, detail=error.message)
+
+    # 수파베이스에서 이메일 인증이 켜져 있으면 가입해도 세션(토큰)이 오지 않는다
+    if result.session is None:
+        raise HTTPException(status_code=400, detail="가입되었습니다. 이메일 인증 후 로그인해 주세요.")
 
     return {"email":body.email,"access_token":result.session.access_token}
 
@@ -129,18 +168,30 @@ def login(body:AccountRequest):
 # GET /tables/attendance_reward 요청에 출석 보상 테이블 CSV를 읽어 JSON으로 돌려준다
 @app.get("/tables/attendance_reward")
 def attendance_reward():
-    rewards = []
-    # 첫 줄(day,type,amount)을 칸 이름으로 쓰고 한 줄씩 딕셔너리로 읽는다
-    with open(TABLE_DIR / "AttendanceRewardTable.csv", encoding="utf-8") as file:
-        for row in csv.DictReader(file):
-            # CSV의 칸은 모두 글자라서 숫자는 int로 바꾼다
-            rewards.append({
-                "day": int(row["day"]),
-                "type": row["type"],
-                "amount": int(row["amount"]),
-            })
-    # JsonUtility는 맨 바깥이 { }인 JSON만 읽으므로 목록에 rewards라는 이름을 붙인다
-    return {"rewards": rewards}
+    client = make_supabase_client()
+
+    result = (
+        # nosql , linq 문법
+        client.table("attendance_rewards")
+        .select("day,type,amount")
+        .order('day')
+        .execute()
+    )
+    return {"rewards":result.data}
+
+
+# GET /tables/upgrade_specs 요청에 수파베이스 upgrade_specs 테이블의 모든 행을 JSON으로 돌려준다
+@app.get("/tables/upgrade_specs")
+def upgrade_specs():
+    client = make_supabase_client()
+
+    result = (
+        client.table("upgrade_specs")
+        .select("*")            # 모든 컬럼
+        .execute()
+    )
+    # JsonUtility는 맨 바깥이 { }인 JSON만 읽으므로 목록에 이름을 붙인다
+    return {"upgrade_specs": result.data}
 
 
 # 이 파일을 직접 실행하면 Uvicorn으로 서버를 켠다
