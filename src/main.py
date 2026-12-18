@@ -39,8 +39,6 @@ class Settings(BaseSettings):
     supabase_publishable_key: str
 
 settings = Settings()
-print(settings.supabase_url)
-print(settings.supabase_publishable_key)
 
 
 from supabase import create_client
@@ -181,9 +179,10 @@ def attendance_reward():
 
 
 # GET /tables/upgrade_specs 요청에 수파베이스 upgrade_specs 테이블의 모든 행을 JSON으로 돌려준다
+# 테이블은 로그인한 사용자(authenticated)만 읽을 수 있으므로 그 사용자의 토큰으로 읽는다
 @app.get("/tables/upgrade_specs")
-def upgrade_specs():
-    client = make_supabase_client()
+def upgrade_specs(user=Depends(get_current_user)):
+    client = make_user_supabase_client(user["token"])
 
     result = (
         client.table("upgrade_specs")
