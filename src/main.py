@@ -11,6 +11,7 @@ import csv
 import secrets
 from pathlib import Path
 
+
 import eq
 import supabase
 import uvicorn
@@ -90,6 +91,10 @@ class AccountRequest(BaseModel):
     email : str
     password: str
 
+@app.get("/")
+def root():
+    return "카피바라 서버 준비 완료!"
+
 
 @app.get("/player")
 def get_player(user=Depends(get_current_user)):
@@ -163,10 +168,11 @@ def login(body:AccountRequest):
     return {"email":body.email,"access_token":result.session.access_token}
 
 
-# GET /tables/attendance_reward 요청에 출석 보상 테이블 CSV를 읽어 JSON으로 돌려준다
+# GET /tables/attendance_reward 요청에 수파베이스 attendance_rewards 테이블을 읽어 JSON으로 돌려준다
+# 테이블은 로그인한 사용자(authenticated)만 읽을 수 있으므로 그 사용자의 토큰으로 읽는다
 @app.get("/tables/attendance_reward")
-def attendance_reward():
-    client = make_supabase_client()
+def attendance_reward(user=Depends(get_current_user)):
+    client = make_user_supabase_client(user["token"])
 
     result = (
         # nosql , linq 문법
@@ -175,6 +181,7 @@ def attendance_reward():
         .order('day')
         .execute()
     )
+
     return {"rewards":result.data}
 
 
@@ -191,6 +198,18 @@ def upgrade_specs(user=Depends(get_current_user)):
     )
     # JsonUtility는 맨 바깥이 { }인 JSON만 읽으므로 목록에 이름을 붙인다
     return {"upgrade_specs": result.data}
+
+
+from datetime import datetime,timezone,timedelta
+
+# 세계 표준 시로부터 시차 9시간 적용
+KST = timezone(timedelta(hours = 9))
+
+@app.get("/time")
+def server_time():
+    now = datetime.now(KST)
+    return {"now" : now}
+
 
 
 # 이 파일을 직접 실행하면 Uvicorn으로 서버를 켠다
